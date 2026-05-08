@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>分數星際戰 4.0：平板支援版</title>
+    <style>
+        /* 增加觸控優化樣式 */
+        body { margin: 0; background: #000; color: #fff; font-family: '微軟正黑體', sans-serif; overflow: hidden; touch-action: none; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; }
+        canvas { border: 2px solid #555; background: #000b1e; max-width: 100%; height: auto; touch-action: none; }
+        #ui { position: absolute; top: 10px; left: 10px; pointer-events: none; }
+        #hint-overlay { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: rgba(20, 20, 60, 0.95); padding: 25px; border: 3px solid #ffcc00; display: none; text-align: center; width: 80%; max-width: 400px; z-index: 100; border-radius: 20px; }
+        .btn { background: #ffcc00; color: #000; border: none; padding: 15px 30px; font-weight: bold; cursor: pointer; font-size: 20px; border-radius: 30px; margin: 10px; }
+        /* 針對手機/平板顯示優化 */
+        #mobile-controls { position: absolute; bottom: 20px; width: 100%; display: flex; justify-content: space-between; padding: 0 20px; box-sizing: border-box; pointer-events: none; opacity: 0.6; }
+        .touch-zone { font-size: 14px; color: #aaa; }
+    </style>
+</head>
+<body>
+
+<div id="ui">
+    <div id="info" style="font-size: 18px; color: #0ff;"></div>
+    <div id="hp-bar-container" style="width: 150px; height: 15px; border: 2px solid #fff; border-radius: 10px; margin-top: 5px; display:none; overflow:hidden;">
+        <div id="hp-bar" style="width: 100%; height: 100%; background: #0f0;"></div>
+    </div>
+    <div id="target-display" style="font-size: 22px; color: #ff0; margin-top: 5px; font-weight: bold;"></div>
+</div>
+
+<div id="hint-overlay">
+    <h2 id="hint-title">🚀 基地訊息</h2>
+    <div id="hint-content" style="text-align: left; margin-bottom: 20px;"></div>
+    <button id="hint-btn" class="btn" onclick="handleHintClick()">開始任務</button>
+</div>
+
+<div id="mobile-controls" style="display:none;">
+    <div class="touch-zone">⬅️ 點擊左邊移動</div>
+    <div class="touch-zone">點擊右邊移動 ➡️</div>
+</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+canvas.width = 800;
+canvas.height = 600;
+
+let gameState = 'MENU';
+let score = 0, penalty = 0, hp = 100, level = 1, missedCount = 0;
+let asteroids = [], bullets = [], stars = [];
+let shipType = '', frameCount = 0, totalSpawned = 0;
+
+const ship = { x: 375, y: 500, width: 50, height: 50, speed: 10, flash: 0 };
+
+// --- 核心修改：加入觸控支援 ---
+function handleTouch(e) {
+    e.preventDefault();
+    const touch = e.touches[0];
+    const rect = canvas.getBoundingClientRect();
+    const touchX = (touch.clientX - rect.left) * (canvas.width / rect.width);
+    
+    // 如果在菜單界面，點擊區域選擇
+    if (gameState === 'MENU') {
+        if (touchX < canvas.width / 3) initGame('proper');
+        else if (touchX < canvas.width * 2 / 3) initGame('improper');
+        else initGame('mixed');
+    } else if (gameState === 'PLAYING') {
+        // 飛船跟隨手指
+        ship.x = touchX - ship.width / 2;
+        // 平板模式自動射擊
+        if (frameCount % 10 === 0) {
+            bullets.push({ x: ship.x + 25, y: ship.y, speed: 15 });
+        }
+    }
+}
+
+canvas.addEventListener('touchstart', handleTouch, {passive: false});
+canvas.addEventListener('touchmove', handleTouch, {passive: false});
+
+// 保留鍵盤支援
+window.addEventListener('keydown', e => {
+    if (gameState === 'MENU') {
+        if (e.key === '1') initGame('proper');
+        if (e.key === '2') initGame('improper');
+        if (e.key === '3') initGame('mixed');
+    }
+    if (e.code === 'Space' && gameState === 'PLAYING') {
+        bullets.push({ x: ship.x + 25, y: ship.y, speed: 15 });
+    }
+});
+
+const keys = {};
+window.addEventListener('keydown', e => keys[e.code] = true);
+window.addEventListener('keyup', e => keys[e.code] = false);
+
+// --- 以下繪圖與邏輯與 3.0 版本相同，但優化了字體大小以適應屏幕 ---
+
+function drawShip(x, y, isFlash) {
+    ctx.save();
+    ctx.translate(x + 25, y + 25);
+    if(isFlash) ctx.filter = 'brightness(2) drop-shadow(0 0 10px red)';
+    ctx.fillStyle = "#3399ff";
+    ctx.beginPath(); ctx.moveTo(0, -25); ctx.lineTo(-20, 20); ctx.lineTo(20, 20); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "#adebff";
+    ctx.beginPath(); ctx.arc(0, -5, 8, 0, Math.PI*2); ctx.fill();
+    if(frameCount % 10 < 5) {
+        ctx.fillStyle = "#ff6600";
+        ctx.beginPath(); ctx.moveTo(-10, 20); ctx.lineTo(0, 35); ctx.lineTo(10, 20); ctx.fill();
+    }
+    ctx.restore();
+}
+
+function drawAsteroid(ast) {
+    ctx.save();
+    ctx.translate(ast.x, ast.y);
+    ctx.fillStyle = "#8d6e63";
+    ctx.beginPath();
+    for(let i=0; i<8; i++) {
+        let angle = (i / 8) * Math.PI * 2;
+        let r = ast.radius + (Math.sin(i * 1.5) * 5);
+        ctx.lineTo(Math.cos(angle) * r, Math.sin(angle) * r);
+    }
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = "#5d4037"; ctx.lineWidth = 3; ctx.stroke();
+    drawVerticalFraction(0, 0, ast.data, "#fff");
+    ctx.restore();
+}
+
+function drawVerticalFraction(x, y, data, color) {
+    ctx.fillStyle = color; ctx.textAlign = "center";
+    const d = data.display;
+    if (d.whole !== '') {
+        ctx.font = "bold 22px Arial"; ctx.fillText(d.whole, x - 20, y + 10);
+        ctx.font = "bold 14px Arial"; ctx.fillText(d.top, x + 15, y - 5); ctx.fillText(d.bottom, x + 15, y + 20);
+        ctx.fillRect(x + 2, y + 3, 26, 2);
+    } else {
+        ctx.font = "bold 18px Arial"; ctx.fillText(d.top, x, y - 6); ctx.fillText(d.bottom, x, y + 22);
+        ctx.fillRect(x - 15, y + 4, 30, 2);
+    }
+}
+
+function generateFraction() {
+    const types = ['proper', 'improper', 'mixed'];
+    const type = types[Math.floor(Math.random() * 3)];
+    const den = Math.floor(Math.random() * 99) + 2; 
+    if (type === 'proper') return { type, display: { top: Math.floor(Math.random() * (den - 1)) + 1, bottom: den, whole: '' } };
+    if (type === 'improper') return { type, display: { top: Math.floor(Math.random() * 50) + den, bottom: den, whole: '' } };
+    return { type, display: { top: Math.floor(Math.random() * (den - 1)) + 1, bottom: den, whole: Math.floor(Math.random() * 9) + 1 } };
+}
+
+class Asteroid {
+    constructor() {
+        this.data = generateFraction();
+        this.x = Math.random() * (canvas.width - 100) + 50;
+        this.y = -60;
+        this.speed = (level * 1.5) + Math.random();
+        this.radius = 45;
+    }
+    update() { this.y += this.speed; }
+}
+
+function initGame(type) {
+    shipType = type; score = 0; penalty = 0; hp = 100; missedCount = 0;
+    asteroids = []; bullets = []; totalSpawned = 0;
+    gameState = 'PLAYING';
+    document.getElementById('hp-bar-container').style.display = 'block';
+    const names = {proper: "真分數", improper: "假分數", mixed: "帶分數"};
+    document.getElementById('target-display').innerText = `目標：${names[type]}`;
+    document.getElementById('mobile-controls').style.display = 'flex';
+}
+
+function showHint() {
+    gameState = 'HINT';
+    const overlay = document.getElementById('hint-overlay');
+    document.getElementById('hint-content').innerHTML = `
+        <p>🛸 <b>真分數：</b>分子小於分母</p>
+        <p>🔥 <b>假分數：</b>分子大於或等於分母</p>
+        <p>👑 <b>帶分數：</b>整數加真分數</p>
+    `;
+    overlay.style.display = "block";
+}
+
+function showGameOver(txt) {
+    gameState = 'GAMEOVER';
+    const overlay = document.getElementById('hint-overlay');
+    document.getElementById('hint-title').innerText = "任務結束";
+    document.getElementById('hint-content').innerHTML = `<p>${txt}</p><p>得分：${score}</p>`;
+    document.getElementById('hint-btn').innerText = "再試一次";
+    overlay.style.display = "block";
+}
+
+function handleHintClick() {
+    if (gameState === 'HINT') { missedCount = 0; gameState = 'PLAYING'; document.getElementById('hint-overlay').style.display = "none"; }
+    else if (gameState === 'GAMEOVER') { location.reload(); }
+}
+
+function gameLoop() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (gameState === 'MENU') {
+        ctx.fillStyle = "#ffcc00"; ctx.font = "bold 40px 微軟正黑體"; ctx.textAlign = "center";
+        ctx.fillText("分數星際戰 4.0", canvas.width/2, 180);
+        ctx.font = "20px 微軟正黑體"; ctx.fillStyle = "#fff";
+        ctx.fillText("電腦：按數字鍵選擇 | 平板：直接點擊選單", canvas.width/2, 260);
+        ctx.fillStyle = "#0ff";
+        ctx.fillText("【真分數】      【假分數】      【帶分數】", canvas.width/2, 340);
+    } else if (gameState === 'PLAYING') {
+        document.getElementById('hp-bar').style.width = hp + "%";
+        if (keys['ArrowLeft'] && ship.x > 0) ship.x -= ship.speed;
+        if (keys['ArrowRight'] && ship.x < canvas.width - 50) ship.x += ship.speed;
+        
+        drawShip(ship.x, ship.y, ship.flash > 0);
+        if(ship.flash > 0) ship.flash--;
+
+        if (frameCount % 60 === 0 && totalSpawned < 40) {
+            asteroids.push(new Asteroid());
+            totalSpawned++;
+        }
+
+        asteroids.forEach((ast, aIdx) => {
+            ast.update(); drawAsteroid(ast);
+            if (Math.hypot((ship.x+25) - ast.x, (ship.y+25) - ast.y) < ast.radius + 15) {
+                hp -= 20; ship.flash = 15; asteroids.splice(aIdx, 1);
+                if (hp <= 0) showGameOver("飛船損毀了！");
+            }
+            bullets.forEach((b, bIdx) => {
+                if (Math.hypot(b.x - ast.x, b.y - ast.y) < ast.radius) {
+                    if (ast.data.type === shipType) score += 10;
+                    else { score -= 5; penalty += 5; missedCount++; }
+                    asteroids.splice(aIdx, 1); bullets.splice(bIdx, 1);
+                }
+            });
+            if (ast.y > canvas.height) asteroids.splice(aIdx, 1);
+        });
+
+        bullets.forEach((b, i) => {
+            b.y -= b.speed;
+            ctx.fillStyle = "#ff0"; ctx.beginPath(); ctx.arc(b.x, b.y, 5, 0, Math.PI*2); ctx.fill();
+            if (b.y < 0) bullets.splice(i, 1);
+        });
+
+        document.getElementById('info').innerText = `得分: ${score} | 扣分: ${penalty}`;
+        if (missedCount > 4) showHint();
+        if (totalSpawned >= 40 && asteroids.length === 0) {
+            if (penalty < 15) { level++; alert("過關！難度提升！"); initGame(shipType); }
+            else showGameOver("錯誤過多，任務失敗！");
+        }
+    }
+    frameCount++;
+    requestAnimationFrame(gameLoop);
+}
+gameLoop();
+</script>
+</body>
+</html>
